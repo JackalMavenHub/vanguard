@@ -26,7 +26,10 @@ export async function fetchRandomQuestions(
     .from("questions")
     .select("*")
     .in("exam_id", examIds)
-    // Pull a generous pool, then shuffle locally for randomness.
+    // Deliberate trade-off: pull a bounded pool (5x the quiz size) and shuffle
+    // locally rather than transferring an entire category's question bank on
+    // every quiz. For perfectly-uniform sampling across a large bank, move the
+    // randomization server-side (e.g. an `order by random()` RPC) instead.
     .limit(count * 5);
 
   if (questionsError) throw questionsError;

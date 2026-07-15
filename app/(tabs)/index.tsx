@@ -1,5 +1,11 @@
 import { useCallback, useState } from "react";
-import { RefreshControl, ScrollView, Text, View } from "react-native";
+import {
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Text,
+  View,
+} from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -22,23 +28,32 @@ export default function DashboardScreen() {
   const [selected, setSelected] = useState<string | null>(null);
   const [stats, setStats] = useState<Stats>({ answered: 0, correct: 0 });
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!session) return;
     setLoading(true);
+    setError(null);
     try {
       const cats = await fetchCategories();
       setCategories(cats);
       setSelected((prev) => prev ?? cats[0] ?? null);
 
-      const { data } = await supabase
+      const { data, error: progressError } = await supabase
         .from("progress")
         .select("is_correct")
         .eq("user_id", session.user.id);
 
+      if (progressError) throw progressError;
+
       const answered = data?.length ?? 0;
       const correct = (data ?? []).filter((r) => r.is_correct).length;
       setStats({ answered, correct });
+    } catch (e) {
+      // Surface the failure instead of silently rendering empty stats.
+      setError(
+        e instanceof Error ? e.message : "Failed to load your dashboard.",
+      );
     } finally {
       setLoading(false);
     }
@@ -76,6 +91,12 @@ export default function DashboardScreen() {
           Track your progress and start a new quiz.
         </Text>
 
+        {error ? (
+          <View className="mb-6 rounded-xl border border-danger bg-red-50 p-4 dark:bg-red-900/20">
+            <Text className="text-sm text-danger">{error}</Text>
+          </View>
+        ) : null}
+
         {/* Progress stats */}
         <View className="mb-6 flex-row gap-4">
           <Card className="flex-1 items-center">
@@ -111,24 +132,29 @@ export default function DashboardScreen() {
             {categories.map((cat) => {
               const active = cat === selected;
               return (
-                <Card
+                <Pressable
                   key={cat}
-                  onTouchEnd={() => setSelected(cat)}
-                  className={
-                    active
-                      ? "flex-row items-center justify-between border-primary-600 bg-primary-50 dark:bg-primary-900/30"
-                      : "flex-row items-center justify-between"
-                  }
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => setSelected(cat)}
                 >
-                  <Text className="text-base font-medium text-slate-900 dark:text-white">
-                    {cat}
-                  </Text>
-                  <Ionicons
-                    name={active ? "radio-button-on" : "radio-button-off"}
-                    size={22}
-                    color={active ? "#4F46E5" : "#94A3B8"}
-                  />
-                </Card>
+                  <Card
+                    className={
+                      active
+                        ? "flex-row items-center justify-between border-primary-600 bg-primary-50 dark:bg-primary-900/30"
+                        : "flex-row items-center justify-between"
+                    }
+                  >
+                    <Text className="text-base font-medium text-slate-900 dark:text-white">
+                      {cat}
+                    </Text>
+                    <Ionicons
+                      name={active ? "radio-button-on" : "radio-button-off"}
+                      size={22}
+                      color={active ? "#4F46E5" : "#94A3B8"}
+                    />
+                  </Card>
+                </Pressable>
               );
             })}
           </View>

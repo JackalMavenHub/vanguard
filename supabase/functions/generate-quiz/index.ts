@@ -19,12 +19,20 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 const ANTHROPIC_API = "https://api.anthropic.com/v1/messages";
 const MODEL = "claude-opus-4-8";
 
+// Per-user guardrails for the paid generation path.
+const DAILY_GENERATION_LIMIT = 10; // successful generations per user per day
+const MAX_TOPIC_LENGTH = 100; // characters
+const CLAUDE_TIMEOUT_MS = 60_000; // abort a stalled provider call
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
     "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+
+/** Signals an upstream/provider failure that should surface as HTTP 502. */
+class GatewayError extends Error {}
 
 interface GeneratedQuestion {
   question_text: string;
@@ -78,8 +86,9 @@ Deno.serve(async (req: Request) => {
     const claudeKey = Deno.env.get("CLAUDE_API_KEY");
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
 
-    if (!claudeKey || !supabaseUrl || !serviceKey) {
+    if (!claudeKey || !supabaseUrl || !serviceKey || !anonKey) {
       return json({ error: "Server is missing required environment variables." }, 500);
     }
 
@@ -89,7 +98,7 @@ Deno.serve(async (req: Request) => {
     if (!jwt) return json({ error: "Missing Authorization header." }, 401);
 
     // A client scoped to the caller, used only to verify the JWT.
-    const userClient = createClient(supabaseUrl, Deno.env.get("SUPABASE_ANON_KEY")!, {
+    const userClient = createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: authHeader } },
     });
     const {
@@ -107,6 +116,39 @@ Deno.serve(async (req: Request) => {
       : "medium";
 
     if (!topic) return json({ error: "`topic` is required." }, 400);
+    if (topic.length > MAX_TOPIC_LENGTH) {
+      return json(
+        { error: `\`topic\` must be at most ${MAX_TOPIC_LENGTH} characters.` },
+        400,
+      );
+    }
+
+    // The service-role client bypasses RLS for quota + writes.
+    const admin = createClient(supabaseUrl, serviceKey);
+
+    // --- Enforce a per-user daily quota BEFORE spending Claude tokens ------
+    // Atomic check-and-consume so concurrent calls can't slip past the limit,
+    // and so abuse can't run up the paid generation path.
+    const { data: allowed, error: quotaError } = await admin.rpc(
+      "consume_generation_quota",
+      {
+        p_user_id: user.id,
+        p_topic: topic,
+        p_count: count,
+        p_daily_limit: DAILY_GENERATION_LIMIT,
+      },
+    );
+    if (quotaError) {
+      return json({ error: `Quota check failed: ${quotaError.message}` }, 500);
+    }
+    if (allowed === false) {
+      return json(
+        {
+          error: `Daily generation limit reached (${DAILY_GENERATION_LIMIT}/day). Try again tomorrow.`,
+        },
+        429,
+      );
+    }
 
     // --- Ask Claude to generate the questions -----------------------------
     const generated = await generateQuestions(claudeKey, topic, count, difficulty);
@@ -114,14 +156,8 @@ Deno.serve(async (req: Request) => {
       return json({ error: "The model returned no questions." }, 502);
     }
 
-    // --- Insert with the service-role client (bypasses RLS) ---------------
-    const admin = createClient(supabaseUrl, serviceKey);
-
-    // Find or create the exam for this topic/category.
-    const examId = await findOrCreateExam(admin, topic, difficulty);
-
+    // Keep only well-formed 4-option questions.
     const rows = generated
-      // Defensive: only keep well-formed 4-option questions.
       .filter(
         (q) =>
           Array.isArray(q.options) &&
@@ -130,29 +166,40 @@ Deno.serve(async (req: Request) => {
           q.correct_answer_index < 4,
       )
       .map((q) => ({
-        exam_id: examId,
         question_text: q.question_text,
         options: q.options,
         correct_answer_index: q.correct_answer_index,
         explanation: q.explanation ?? "",
       }));
 
-    const { data: inserted, error: insertError } = await admin
-      .from("questions")
-      .insert(rows)
-      .select("id");
+    // Every generated question could be malformed — don't create an empty exam.
+    if (rows.length === 0) {
+      return json({ error: "The model returned no valid questions." }, 502);
+    }
 
-    if (insertError) {
-      return json({ error: `DB insert failed: ${insertError.message}` }, 500);
+    // --- Create the exam and insert questions atomically (single txn) -----
+    const { data: result, error: rpcError } = await admin
+      .rpc("insert_generated_quiz", {
+        p_topic: topic,
+        p_difficulty: difficulty,
+        p_questions: rows,
+      })
+      .single();
+
+    if (rpcError) {
+      return json({ error: `DB insert failed: ${rpcError.message}` }, 500);
     }
 
     return json({
-      exam_id: examId,
-      inserted: inserted?.length ?? 0,
+      exam_id: result?.exam_id ?? null,
+      inserted: result?.inserted_count ?? 0,
       topic,
       difficulty,
     });
   } catch (e) {
+    if (e instanceof GatewayError) {
+      return json({ error: e.message }, 502);
+    }
     const message = e instanceof Error ? e.message : "Unexpected error.";
     return json({ error: message }, 500);
   }
@@ -176,26 +223,42 @@ async function generateQuestions(
     `realistic, non-trivial, and factually accurate for this domain. ` +
     `Vary the position of the correct answer across questions.`;
 
-  const res = await fetch(ANTHROPIC_API, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
-      model: MODEL,
-      max_tokens: 8000,
-      // Guarantee the response is valid JSON matching our schema.
-      output_config: {
-        format: {
-          type: "json_schema",
-          schema: OUTPUT_SCHEMA,
-        },
+  // Bound the provider call so a stalled response can't pin the Edge Function
+  // open until platform termination.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), CLAUDE_TIMEOUT_MS);
+
+  let res: Response;
+  try {
+    res = await fetch(ANTHROPIC_API, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
       },
-      messages: [{ role: "user", content: prompt }],
-    }),
-  });
+      body: JSON.stringify({
+        model: MODEL,
+        max_tokens: 8000,
+        // Guarantee the response is valid JSON matching our schema.
+        output_config: {
+          format: {
+            type: "json_schema",
+            schema: OUTPUT_SCHEMA,
+          },
+        },
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") {
+      throw new GatewayError("The question generator timed out. Please retry.");
+    }
+    throw e;
+  } finally {
+    clearTimeout(timeout);
+  }
 
   if (!res.ok) {
     const errText = await res.text();
@@ -216,35 +279,6 @@ async function generateQuestions(
 
   const parsed = JSON.parse(textBlock.text) as { questions: GeneratedQuestion[] };
   return parsed.questions ?? [];
-}
-
-async function findOrCreateExam(
-  // deno-lint-ignore no-explicit-any
-  admin: any,
-  topic: string,
-  difficulty: string,
-): Promise<string> {
-  const { data: existing } = await admin
-    .from("exams")
-    .select("id")
-    .eq("category", topic)
-    .limit(1)
-    .maybeSingle();
-
-  if (existing?.id) return existing.id as string;
-
-  const { data: created, error } = await admin
-    .from("exams")
-    .insert({
-      title: `${topic} — AI Generated`,
-      category: topic,
-      difficulty,
-    })
-    .select("id")
-    .single();
-
-  if (error) throw new Error(`Failed to create exam: ${error.message}`);
-  return created.id as string;
 }
 
 function clampInt(value: unknown, min: number, max: number): number {

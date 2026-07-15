@@ -15,20 +15,40 @@ export default function ProfileScreen() {
   const [profile, setProfile] = useState<ProfileRow | null>(null);
   const [stats, setStats] = useState({ answered: 0, correct: 0 });
   const [signingOut, setSigningOut] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!session) return;
 
-    const [{ data: prof }, { data: prog }] = await Promise.all([
+    // Use head-count aggregates so this scales as answer history grows,
+    // rather than transferring every progress row just to count them.
+    const [
+      { data: prof, error: profError },
+      { count: answered, error: answeredError },
+      { count: correct, error: correctError },
+    ] = await Promise.all([
       supabase.from("profiles").select("*").eq("id", session.user.id).maybeSingle(),
-      supabase.from("progress").select("is_correct").eq("user_id", session.user.id),
+      supabase
+        .from("progress")
+        .select("*", { count: "exact", head: true })
+        .eq("user_id", session.user.id),
+      supabase
+        .from("progress")
+        .select("*", { count: "exact", head: true })
+        .eq("user_id", session.user.id)
+        .eq("is_correct", true),
     ]);
 
+    const err = profError ?? answeredError ?? correctError;
+    if (err) {
+      // Distinguish a real fetch failure from "new user, no data yet".
+      setError(err.message);
+      return;
+    }
+
+    setError(null);
     setProfile(prof ?? null);
-    setStats({
-      answered: prog?.length ?? 0,
-      correct: (prog ?? []).filter((r) => r.is_correct).length,
-    });
+    setStats({ answered: answered ?? 0, correct: correct ?? 0 });
   }, [session]);
 
   useFocusEffect(
@@ -57,6 +77,12 @@ export default function ProfileScreen() {
         <Text className="mb-6 text-3xl font-bold text-slate-900 dark:text-white">
           Profile
         </Text>
+
+        {error ? (
+          <View className="mb-6 rounded-xl border border-danger bg-red-50 p-4 dark:bg-red-900/20">
+            <Text className="text-sm text-danger">{error}</Text>
+          </View>
+        ) : null}
 
         {/* Identity card */}
         <Card className="mb-6 items-center">

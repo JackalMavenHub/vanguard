@@ -42,7 +42,7 @@ later is a `npx expo install --fix` away.
 
 ## 📁 Project structure
 
-```
+```text
 app/
   _layout.tsx              # Root: SafeAreaProvider + Supabase provider + auth gate
   (auth)/
@@ -86,7 +86,7 @@ cp .env.example .env
 
 Fill in your Supabase project URL and anon key (Project Settings → API):
 
-```
+```env
 EXPO_PUBLIC_SUPABASE_URL=https://your-project-ref.supabase.co
 EXPO_PUBLIC_SUPABASE_ANON_KEY=your-anon-public-key
 ```

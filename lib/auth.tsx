@@ -56,10 +56,13 @@ export function SupabaseProvider({ children }: PropsWithChildren) {
       const { data, error } = await supabase.auth.signUp({ email, password });
       if (error) throw error;
 
-      // Create the matching profile row. If email confirmation is enabled the
-      // user may be null here; the profile can also be created via a DB trigger
-      // (see the migration) — this is a belt-and-suspenders upsert.
-      if (data.user) {
+      // The DB trigger (see the migration) already creates the profile row, so
+      // this client-side upsert is only a belt-and-suspenders username write.
+      // With email confirmation enabled, signUp can return `data.user` while
+      // `data.session` is still null — running the upsert then would be an
+      // unauthenticated write that the profiles RLS policy rejects. Only write
+      // when we actually have an active session.
+      if (data.user && data.session) {
         await supabase
           .from("profiles")
           .upsert({ id: data.user.id, username })

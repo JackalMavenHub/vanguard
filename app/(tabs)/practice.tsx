@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { ActivityIndicator, ScrollView, Text, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -54,13 +55,18 @@ export default function PracticeScreen() {
     }
   }, [category, loadQuestions]);
 
-  // Load a fresh quiz whenever we arrive with a (new) category.
+  // Load a fresh quiz whenever the selected category changes (including the
+  // first mount). Tracking the loaded category — rather than gating on
+  // `questions.length === 0` — ensures switching to a new category mid-quiz
+  // replaces the old questions instead of leaving the previous quiz rendered.
+  const loadedCategoryRef = useRef<string | null>(null);
   useEffect(() => {
-    if (category && questions.length === 0 && !isFinished) {
+    if (!category) return;
+    if (loadedCategoryRef.current !== category) {
+      loadedCategoryRef.current = category;
       startQuiz();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [category]);
+  }, [category, startQuiz]);
 
   function handleSelect(index: number) {
     const question = currentQuestion();
@@ -238,7 +244,7 @@ export default function PracticeScreen() {
 }
 
 /** Small helper wrapper for centered full-screen states. */
-function Centered({ children }: { children: React.ReactNode }) {
+function Centered({ children }: { children: ReactNode }) {
   return (
     <SafeAreaView className="flex-1 bg-slate-50 dark:bg-slate-900">
       <View className="flex-1 items-center justify-center px-8">{children}</View>

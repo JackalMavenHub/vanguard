@@ -37,6 +37,14 @@ create table if not exists public.exams (
 
 create index if not exists exams_category_idx on public.exams (category);
 
+-- A category + difficulty pair identifies a single exam. This lets the
+-- generate-quiz edge function do a conflict-safe find-or-create (see the
+-- insert_generated_quiz function below) and prevents duplicate exam rows.
+alter table public.exams
+  drop constraint if exists exams_category_difficulty_key;
+alter table public.exams
+  add constraint exams_category_difficulty_key unique (category, difficulty);
+
 -- ----------------------------------------------------------------------------
 -- questions
 -- Multiple-choice questions. `options` is a jsonb array of strings.
@@ -62,7 +70,11 @@ create index if not exists questions_exam_id_idx on public.questions (exam_id);
 
 -- ----------------------------------------------------------------------------
 -- progress
--- One row per answered question per user.
+-- Append-only event log: one row per answer submission. A user who answers the
+-- same question multiple times gets multiple rows (attempt history). There is
+-- intentionally no UNIQUE(user_id, question_id) constraint — if you only want
+-- the latest answer per question, add that constraint plus an UPDATE policy and
+-- upsert from the client instead.
 -- ----------------------------------------------------------------------------
 create table if not exists public.progress (
   id uuid primary key default gen_random_uuid(),
@@ -74,13 +86,30 @@ create table if not exists public.progress (
 
 create index if not exists progress_user_id_idx on public.progress (user_id);
 
+-- ----------------------------------------------------------------------------
+-- quiz_generations
+-- Audit log + rate-limit source for the paid AI generation path. One row per
+-- successful (quota-consuming) call to the generate-quiz edge function.
+-- ----------------------------------------------------------------------------
+create table if not exists public.quiz_generations (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  topic text not null,
+  question_count int not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists quiz_generations_user_created_idx
+  on public.quiz_generations (user_id, created_at);
+
 -- ============================================================================
 -- Row Level Security
 -- ============================================================================
-alter table public.profiles  enable row level security;
-alter table public.exams     enable row level security;
-alter table public.questions enable row level security;
-alter table public.progress  enable row level security;
+alter table public.profiles          enable row level security;
+alter table public.exams             enable row level security;
+alter table public.questions         enable row level security;
+alter table public.progress          enable row level security;
+alter table public.quiz_generations  enable row level security;
 
 -- profiles: a user can read/insert/update ONLY their own row.
 drop policy if exists "profiles_select_own" on public.profiles;
@@ -115,6 +144,31 @@ drop policy if exists "progress_insert_own" on public.progress;
 create policy "progress_insert_own" on public.progress
   for insert with check (auth.uid() = user_id);
 
+-- quiz_generations: a user can read ONLY their own generation history. Inserts
+-- happen exclusively through the service-role edge function (via the
+-- consume_generation_quota function), so no INSERT policy is defined here.
+drop policy if exists "quiz_generations_select_own" on public.quiz_generations;
+create policy "quiz_generations_select_own" on public.quiz_generations
+  for select using (auth.uid() = user_id);
+
+-- ============================================================================
+-- Trigger: keep profiles.updated_at current on every update.
+-- ============================================================================
+create or replace function public.handle_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists on_profile_updated on public.profiles;
+create trigger on_profile_updated
+  before update on public.profiles
+  for each row execute function public.handle_updated_at();
+
 -- ============================================================================
 -- Trigger: auto-create a profile row when a new auth user signs up.
 -- ============================================================================
@@ -136,6 +190,95 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
+
+-- ============================================================================
+-- RPC: consume_generation_quota
+-- Atomically checks a per-user daily quota for the AI generation path and, if
+-- under the limit, records the attempt — all in one transaction so concurrent
+-- calls can't both slip past the limit. Returns true if the call is allowed.
+-- Called by the generate-quiz edge function (service role) BEFORE invoking the
+-- Claude API, so quota is spent on the attempt and abuse can't burn API budget.
+-- ============================================================================
+create or replace function public.consume_generation_quota(
+  p_user_id uuid,
+  p_topic text,
+  p_count int,
+  p_daily_limit int
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_used int;
+begin
+  -- Lock this user's rows for the day so concurrent calls serialize.
+  select count(*) into v_used
+  from public.quiz_generations
+  where user_id = p_user_id
+    and created_at >= date_trunc('day', now())
+  for update;
+
+  if v_used >= p_daily_limit then
+    return false;
+  end if;
+
+  insert into public.quiz_generations (user_id, topic, question_count)
+  values (p_user_id, p_topic, p_count);
+
+  return true;
+end;
+$$;
+
+-- ============================================================================
+-- RPC: insert_generated_quiz
+-- Creates-or-reuses an exam for (topic, difficulty) and inserts all generated
+-- questions in a SINGLE transaction. Because both happen atomically, a failed
+-- question insert can never leave an empty exam exposed, and the conflict-safe
+-- upsert avoids duplicate exams under concurrent calls.
+-- `p_questions` is a jsonb array of
+--   { question_text, options, correct_answer_index, explanation }.
+-- Returns the exam id and the number of questions inserted.
+-- ============================================================================
+create or replace function public.insert_generated_quiz(
+  p_topic text,
+  p_difficulty text,
+  p_questions jsonb
+)
+returns table (exam_id uuid, inserted_count int)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_exam_id uuid;
+  v_count int;
+begin
+  -- Conflict-safe find-or-create against the (category, difficulty) unique key.
+  insert into public.exams (title, category, difficulty)
+  values (p_topic || ' — AI Generated', p_topic, p_difficulty)
+  on conflict (category, difficulty) do nothing;
+
+  select id into v_exam_id
+  from public.exams
+  where category = p_topic and difficulty = p_difficulty;
+
+  insert into public.questions
+    (exam_id, question_text, options, correct_answer_index, explanation)
+  select
+    v_exam_id,
+    q ->> 'question_text',
+    q -> 'options',
+    (q ->> 'correct_answer_index')::int,
+    coalesce(q ->> 'explanation', '')
+  from jsonb_array_elements(p_questions) as q;
+
+  get diagnostics v_count = row_count;
+
+  return query select v_exam_id, v_count;
+end;
+$$;
 
 -- ============================================================================
 -- Seed data — one sample exam so the app works immediately after setup.
