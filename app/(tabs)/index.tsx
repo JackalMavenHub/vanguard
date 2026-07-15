@@ -115,6 +115,26 @@ export default function DashboardScreen() {
           </Card>
         </View>
 
+        {/* Generate-with-AI CTA */}
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push("/generate-quiz")}
+          className="mb-6 flex-row items-center rounded-2xl bg-primary-600 p-4 active:bg-primary-700"
+        >
+          <View className="mr-3 h-10 w-10 items-center justify-center rounded-full bg-white/20">
+            <Ionicons name="sparkles" size={20} color="#FFFFFF" />
+          </View>
+          <View className="flex-1">
+            <Text className="text-base font-semibold text-white">
+              Generate a quiz with AI
+            </Text>
+            <Text className="text-sm text-primary-100">
+              Create questions for any exam topic
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
+        </Pressable>
+
         {/* Category picker */}
         <Text className="mb-3 text-lg font-semibold text-slate-900 dark:text-white">
           Choose an exam
@@ -123,8 +143,9 @@ export default function DashboardScreen() {
         {categories.length === 0 && !loading ? (
           <Card className="mb-6">
             <Text className="text-slate-600 dark:text-slate-300">
-              No exams found yet. Run the SQL migration and seed data, or use the
-              `generate-quiz` edge function to create questions.
+              No exams yet. Tap “Generate a quiz with AI” above to create your
+              first question bank, or run the SQL migration to load the sample
+              exam.
             </Text>
           </Card>
         ) : (
