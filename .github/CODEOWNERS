@@ -1,0 +1,28 @@
+# CODEOWNERS
+# ---------------------------------------------------------------------------
+# Owners listed here are automatically requested for review when a pull request
+# touches matching files. Combined with a branch-protection rule that enables
+# "Require review from Code Owners", this enforces human review on `main`.
+#
+# Syntax: <path pattern>  <@user or @org/team> ...
+# Later matches take precedence over earlier ones.
+# Replace @JackalMavenHub with the appropriate users/teams as the project grows.
+# ---------------------------------------------------------------------------
+
+# Default owner for everything in the repo.
+*                                   @JackalMavenHub
+
+# App routes & screens (Expo Router).
+/app/                               @JackalMavenHub
+
+# Shared library: Supabase client, auth, store, data helpers.
+/lib/                               @JackalMavenHub
+
+# Reusable UI components.
+/components/                        @JackalMavenHub
+
+# Backend: database schema, RLS, and the Claude edge function.
+/supabase/                          @JackalMavenHub
+
+# CI / repo configuration.
+/.github/                           @JackalMavenHub
