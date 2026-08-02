@@ -1,0 +1,24 @@
+# CardGuard-specific ignores.
+# The repo root already ignores node_modules/ and dist/; these are the ones
+# that matter here, because leaking any of them leaks money or mailbox access.
+
+# OAuth material — NEVER commit these
+credentials.json
+token.json
+*.refresh-token
+
+# Local database: this file IS your financial history
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Real bank exports used for testing
+statements/
+*.csv
+!web/src/**/*.csv
+
+# Build outputs
+web/dist-single/
+web/shots/
