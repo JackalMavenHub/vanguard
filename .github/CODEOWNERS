@@ -26,9 +26,3 @@
 
 # CI / repo configuration.
 /.github/                           @JackalMavenHub
-
-# CardGuard — a separate project that shares this repository. It has its own
-# package.json and dependency tree and is excluded from the Expo app's Metro
-# bundler (see metro.config.js). Split this out to its own owner or team if the
-# two projects ever gain different maintainers.
-/cardguard/                         @JackalMavenHub
