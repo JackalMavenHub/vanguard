@@ -1,0 +1,15 @@
+{
+  // Extends the CardGuard base (a real local file), NOT the repo root's
+  // tsconfig.json — that one belongs to the ExamPrepAI Expo app and carries a
+  // `paths` mapping that would silently resolve any `@/` import here into it.
+  //
+  // Note: a build here may still print a warning about the root config's own
+  // broken `extends: "expo/tsconfig.base"`. That is the Expo app's dependency
+  // being absent (run `npm install` at the repo root and it goes away) — it is
+  // not this project's config, and governs none of these files.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "jsx": "react-jsx"
+  },
+  "include": ["src", "scripts", "vite.config.js"]
+}

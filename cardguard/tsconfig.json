@@ -1,0 +1,30 @@
+{
+  // Base config for the whole CardGuard project. Deliberately does NOT
+  // `extends` anything.
+  //
+  // This repo also holds the ExamPrepAI Expo app at the root. Without a
+  // tsconfig here, bundler tsconfig lookup walks up from cardguard/ingest and
+  // cardguard/data — which web/ imports but which live outside it — and lands
+  // on the root tsconfig, whose `paths: { "@/*": ["./*"] }` would silently
+  // resolve any `@/` import in this project into the Expo app.
+  //
+  // Verified with `esbuild --log-level=verbose`: with this file and
+  // web/tsconfig.json in place, every import reports "under the effect of"
+  // one of those two, and none the root config.
+  //
+  // The project is plain JS with JSDoc types, hence allowJs without checkJs.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true
+  },
+  "include": ["ingest", "data"]
+}
